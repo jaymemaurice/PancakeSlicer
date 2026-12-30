@@ -5,6 +5,7 @@ import { Icon } from '../components/Icon';
 import { Glyph } from '../components/Glyph';
 import { useStore } from '../state/store';
 import { connectionOf, type Camera } from './connections';
+import { printerModel } from './capabilities';
 import { WebRTCCamera } from './WebRTCCamera';
 
 type ManagedMediaSourceCtor = typeof MediaSource;
@@ -163,6 +164,17 @@ export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, b
     }).catch((e: unknown) => { if (!abort.signal.aborted) setError(e instanceof Error ? e.message : 'Camera unavailable'); });
     return () => abort.abort();
   }, [printer, attempt, !known]);
+  const u1 = useStore((s) => printerModel(s, printer) === 'Snapmaker U1' && connectionOf(s.printerConnections, printer)?.kind === 'moonraker');
+  const offline = useRef(busy);
+  useEffect(() => {
+    const resumed = offline.current && !busy;
+    offline.current = busy;
+    if (!u1 || !watching || busy) return;
+    if (resumed) { retry((n) => n + 1); return; }
+    if (!error) return;
+    const timer = window.setTimeout(() => retry((n) => n + 1), 15000);
+    return () => window.clearTimeout(timer);
+  }, [u1, busy, watching, error]);
   const camera = cameras.find((x) => x.id === selected) ?? cameras[0];
   if (error || (!loading && !camera)) {
     const why = error.replace(/^Camera unavailable\.?\s*/i, '');

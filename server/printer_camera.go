@@ -457,7 +457,14 @@ func httpCamera(ctx context.Context, p *PrinterConfig, typed string, tap cameraT
 	}
 	base, _ := url.Parse(p.URL)
 	h := &hostSession{client: client, printer: p, secret: secret}
+	var monitorStarted time.Time
 	for ctx.Err() == nil {
+		if !monitorStarted.IsZero() && tap.watched() && time.Since(monitorStarted) > 7*time.Minute {
+			if err := startSnapmakerMonitor(ctx, h, base); err != nil {
+				return err
+			}
+			monitorStarted = time.Now()
+		}
 		req, _ := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 		if u.Host == base.Host && u.Scheme == base.Scheme {
 			h.authorize(req)
@@ -468,7 +475,19 @@ func httpCamera(ctx context.Context, p *PrinterConfig, typed string, tap cameraT
 		}
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
-			return errors.New("The printer's camera refused the connection.")
+			if resp.StatusCode == http.StatusBadGateway && p.Kind == "moonraker" && u.Host == base.Host && u.Scheme == base.Scheme && u.Path == "/webcam/" && u.Query().Get("action") == "stream" &&
+				tap.watched() && snapmakerMonitor(ctx, h, base) {
+				u = base.JoinPath("server/files/camera/monitor.jpg")
+				monitorStarted = time.Now()
+			} else if monitorStarted.IsZero() || time.Since(monitorStarted) > 5*time.Second {
+				return errors.New("The printer's camera refused the connection.")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+				continue
+			}
 		}
 		kind, params, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 		if kind == "multipart/x-mixed-replace" {
@@ -503,6 +522,14 @@ func httpCamera(ctx context.Context, p *PrinterConfig, typed string, tap cameraT
 		}
 		if len(frame) > 16<<20 || !bytes.HasPrefix(frame, []byte{255, 216}) {
 			return errors.New("The webcam URL didn't return a supported JPEG or MJPEG stream.")
+		}
+		if !monitorStarted.IsZero() {
+			end := bytes.LastIndex(frame, []byte{255, 217})
+			if end < 2 {
+				rest(ctx, cameraSnapshotInterval, tap.wake)
+				continue
+			}
+			frame = frame[:end+2]
 		}
 		tap.emit(frame, false)
 		wait := cameraIdleInterval

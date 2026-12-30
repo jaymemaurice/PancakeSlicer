@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -212,4 +213,24 @@ func moonrakerAnswers(ctx context.Context, p *PrinterConfig, base *url.URL) bool
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	return decodeLoose(raw, &info) == nil && info.Result != nil && info.Result.Klippy != nil
+}
+
+func snapmakerMonitor(ctx context.Context, h *hostSession, base *url.URL) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var info struct {
+		Result struct {
+			Components []string `json:"components"`
+		} `json:"result"`
+	}
+	if _, err := h.call(ctx, "GET", base.JoinPath("server/info").String(), nil, &info); err != nil || !slices.Contains(info.Result.Components, "snapmakercloud") || !slices.Contains(info.Result.Components, "mqtt") {
+		return false
+	}
+	return startSnapmakerMonitor(ctx, h, base) == nil
+}
+
+func startSnapmakerMonitor(ctx context.Context, h *hostSession, base *url.URL) error {
+	payload := []byte(`{"topic":"camera/request","payload":{"jsonrpc":"2.0","id":30003,"method":"camera.start_monitor","params":{"domain":"lan","interval":0}},"retain":false}`)
+	_, err := h.call(ctx, "POST", base.JoinPath("server/mqtt/publish").String(), payload, nil)
+	return err
 }
